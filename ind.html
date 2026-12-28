@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Excel to Charts & Insights</title>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 24px 16px;
+      color: #1f2937;
+      background: #f9fafb;
+    }
+    h1 { text-align: center; margin-bottom: 8px; }
+    .subtitle { text-align: center; color: #6b7280; margin-top: 0; font-size: 14px; }
+    .controls { text-align: center; margin: 20px 0; }
+    button {
+      padding: 10px 20px;
+      margin: 5px;
+      cursor: pointer;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    #up { background: #2563eb; color: #fff; }
+    #gen { background: #16a34a; color: #fff; }
+    #gen:disabled { background: #9ca3af; cursor: not-allowed; }
+    #msg { text-align: center; color: #4b5563; font-size: 14px; min-height: 20px; }
+
+    #results { display: none; margin-top: 24px; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .kpi-card {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 14px;
+      text-align: center;
+    }
+    .kpi-label { font-size: 12px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi-value { font-size: 22px; font-weight: 700; margin-top: 6px; color: #111827; }
+
+    .panel {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .panel h2 { margin-top: 0; font-size: 18px; border-bottom: 1px solid #f3f4f6; padding-bottom: 8px; }
+    #insightsList { margin: 0; padding-left: 20px; line-height: 1.7; }
+
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+    .chart-box {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 16px;
+    }
+    .chart-box h3 { margin-top: 0; text-align: center; font-size: 15px; color: #374151; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 10px 8px; border-bottom: 1px solid #e5e7eb; text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { background: #f3f4f6; font-weight: 600; color: #374151; }
+    tr:last-child td { border-bottom: none; }
+    .note { font-size: 12px; color: #6b7280; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h1>Excel to Charts & Insights</h1>
+  <p class="subtitle">Upload an Excel or CSV file (Column A: Category, Column B: Numeric Value)</p>
+
+  <div class="controls">
+    <button id="up">Upload Excel file</button>
+    <button id="gen" disabled>Generate charts & insights</button>
+    <input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>
+  </div>
+  <p id="msg"></p>
+
+  <div id="results">
+    <div class="kpi-grid" id="kpis"></div>
+
+    <div class="panel">
+      <h2>Key Analysis & Insights</h2>
+      <ul id="insightsList"></ul>
+      <p class="note" id="dataNote"></p>
+    </div>
+
+    <div class="charts-grid">
+      <div class="chart-box">
+        <h3 id="pieTitle">Distribution by Count</h3>
+        <canvas id="pie"></canvas>
+      </div>
+      <div class="chart-box">
+        <h3 id="barTitle">Average Value by Category</h3>
+        <canvas id="bar"></canvas>
+      </div>
+    </div>
+
+    <div class="panel" style="overflow-x:auto;">
+      <h2>Category Breakdown</h2>
+      <table id="summaryTable"></table>
+    </div>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+let file, charts = [];
+
+const fmt = n => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+$('up').onclick = () => $('file').click();
+
+$('file').onchange = e => {
+  file = e.target.files[0];
+  $('gen').disabled = !file;
+  $('msg').textContent = file ? 'Selected: ' + file.name : '';
+};
+
+$('gen').onclick = async () => {
+  const wb = XLSX.read(await file.arrayBuffer());
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
+
+  if (rows.length < 2) {
+    $('msg').textContent = 'File needs a header row and at least one data row.';
+    return;
+  }
+
+  const catHeader = (rows[0][0] || 'Category').toString().trim();
+  const valHeader = (rows[0][1] || 'Value').toString().trim();
+
+  // Group rows by column A, using numeric values in column B
+  const stats = {};
+  let validRows = 0, skippedRows = 0, grandTotal = 0;
+
+  rows.slice(1).forEach(r => {
+    const rawName = r[0];
+    const rawVal = r[1];
+    const value = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal ?? '').replace(/,/g, ''));
+
+    if (!rawName || String(rawName).trim() === '' || Number.isNaN(value)) {
+      if (r && r.length > 0) skippedRows++;
+      return;
+    }
+
+    const name = String(rawName).trim();
+    if (!stats[name]) stats[name] = { count: 0, total: 0, min: value, max: value };
+    stats[name].count += 1;
+    stats[name].total += value;
+    stats[name].min = Math.min(stats[name].min, value);
+    stats[name].max = Math.max(stats[name].max, value);
+    validRows += 1;
+    grandTotal += value;
+  });
+
+  const labels = Object.keys(stats);
+  if (!labels.length) {
+    $('msg').textContent = 'Put category names in column A and numbers in column B.';
+    $('results').style.display = 'none';
+    return;
+  }
+
+  const summary = labels.map(name => {
+    const s = stats[name];
+    return {
+      name,
+      count: s.count,
+      share: (s.count / validRows) * 100,
+      total: s.total,
+      avg: s.total / s.count,
+      min: s.min,
+      max: s.max
+    };
+  }).sort((a, b) => b.avg - a.avg);
+
+  const overallAvg = grandTotal / validRows;
+  const topAvg = summary[0];
+  const lowAvg = summary[summary.length - 1];
+  const mostFrequent = [...summary].sort((a, b) => b.count - a.count)[0];
+  const topTotal = [...summary].sort((a, b) => b.total - a.total)[0];
+  const aboveAvgCount = summary.filter(s => s.avg >= overallAvg).length;
+
+  // 1. Render KPI Cards
+  $('kpis').innerHTML = `
+    <div class="kpi-card"><div class="kpi-label">Total Records</div><div class="kpi-value">${fmt(validRows)}</div></div>
+    <div class="kpi-card"><div class="kpi-label">${catHeader}s</div><div class="kpi-value">${labels.length}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Overall Total (${valHeader})</div><div class="kpi-value">${fmt(grandTotal)}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Overall Average</div><div class="kpi-value">${fmt(overallAvg)}</div></div>
+  `;
+
+  // 2. Render Insights
+  const insights = [
+    `<strong>Highest volume:</strong> <b>${mostFrequent.name}</b> has the most entries (${fmt(mostFrequent.count)} records, <b>${mostFrequent.share.toFixed(1)}%</b> of total data).`,
+    `<strong>Top average ${valHeader}:</strong> <b>${topAvg.name}</b> leads with an average of <b>${fmt(topAvg.avg)}</b> (${(((topAvg.avg - overallAvg) / overallAvg) * 100).toFixed(1)}% ${topAvg.avg >= overallAvg ? 'above' : 'below'} overall average).`
+  ];
+
+  if (summary.length > 1) {
+    insights.push(
+      `<strong>Lowest average ${valHeader}:</strong> <b>${lowAvg.name}</b> averages <b>${fmt(lowAvg.avg)}</b> — a gap of <b>${fmt(topAvg.avg - lowAvg.avg)}</b> compared to <b>${topAvg.name}</b>.`
+    );
+    insights.push(
+      `<strong>Performance spread:</strong> ${aboveAvgCount} out of ${summary.length} ${catHeader.toLowerCase()}s are at or above the overall average (${fmt(overallAvg)}).`
+    );
+  }
+
+  insights.push(
+    `<strong>Largest total contribution:</strong> <b>${topTotal.name}</b> contributes <b>${fmt(topTotal.total)}</b> (<b>${((topTotal.total / grandTotal) * 100).toFixed(1)}%</b> of total ${valHeader}).`
+  );
+
+  $('insightsList').innerHTML = insights.map(i => `<li>${i}</li>`).join('');
+  $('dataNote').textContent = skippedRows > 0
+    ? `Data quality note: ${skippedRows} row(s) were skipped due to missing ${catHeader} or non-numeric ${valHeader}.`
+    : `Data quality note: All ${validRows} data rows were valid and included in the analysis.`;
+
+  // 3. Render Charts
+  $('pieTitle').textContent = `${catHeader} Distribution (Count)`;
+  $('barTitle').textContent = `Average ${valHeader} by ${catHeader}`;
+
+  charts.forEach(c => c.destroy());
+  charts = [
+    new Chart($('pie'), {
+      type: 'pie',
+      data: {
+        labels: summary.map(s => s.name),
+        datasets: [{ label: 'Count', data: summary.map(s => s.count) }]
+      }
+    }),
+    new Chart($('bar'), {
+      type: 'bar',
+      data: {
+        labels: summary.map(s => s.name),
+        datasets: [{
+          label: 'Average ' + valHeader,
+          data: summary.map(s => s.avg),
+          backgroundColor: '#2563eb'
+        }]
+      },
+      options: { scales: { y: { beginAtZero: true } } }
+    })
+  ];
+
+  // 4. Render Summary Table
+  $('summaryTable').innerHTML = `
+    <thead>
+      <tr>
+        <th>${catHeader}</th>
+        <th>Count</th>
+        <th>Share %</th>
+        <th>Total</th>
+        <th>Average</th>
+        <th>Min</th>
+        <th>Max</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${summary.map(s => `
+        <tr>
+          <td>${s.name}</td>
+          <td>${fmt(s.count)}</td>
+          <td>${s.share.toFixed(1)}%</td>
+          <td>${fmt(s.total)}</td>
+          <td><b>${fmt(s.avg)}</b></td>
+          <td>${fmt(s.min)}</td>
+          <td>${fmt(s.max)}</td>
+        </tr>
+      `).join('')}
+    </tbody>
+  `;
+
+  $('results').style.display = 'block';
+  $('msg').textContent = `Loaded "${file.name}" successfully.`;
+};
+</script>
+</body>
+</html>
